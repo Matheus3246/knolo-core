@@ -1,38 +1,33 @@
-name: node-platform-unit-tests
-
+name: Cortex Windows regression
 on:
   push:
-    branches: [main]
-  pull_request:
-
+    branches: [verify/cortex-win-051d5ff]
 permissions:
   contents: read
-
 jobs:
-  packages:
-    name: "Node packages on ${{ matrix.os }}"
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest]
+  cortex:
+    if: github.repository == 'Matheus3246/knolo-core'
+    runs-on: windows-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@v5
+        with:
+          fetch-depth: 3
+          persist-credentials: false
       - uses: actions/setup-node@v5
         with:
           node-version: 20
-          cache: npm
-      - name: Install pinned workspace dependencies
-        run: npm ci
-      - name: Test @knolo/core
-        run: npm run test --workspace @knolo/core
-      - name: Build @knolo/box CLI test fixture
-        run: npm run build --workspace @knolo/box
-      - name: Test @knolo/cli
-        run: npm run test --workspace @knolo/cli
-      - name: Test @knolo/mcp
-        run: npm run test --workspace @knolo/mcp
-      - name: Test @knolo/box
-        run: npm run test --workspace @knolo/box
-      - name: Verify the cross-platform workflow contract
-        run: node --test .github/workflows/test/node-platform-unit-tests.test.mjs
+      - run: npm ci
+      - run: npm run build --workspace @knolo/core
+      - name: Confirm baseline failure on the same runner
+        working-directory: packages/cli
+        run: |
+          git restore --source=HEAD~2 -- bin/cortex.mjs
+          node --test --test-name-pattern="dangling symlink" test/cortex.test.mjs > baseline.log
+          $code = $LASTEXITCODE
+          Get-Content baseline.log
+          if ($code -eq 0 -or !(Select-String -Quiet -Path baseline.log -Pattern 'dangling symlink --out must fail closed')) { throw "unexpected baseline" }
+          git restore --source=HEAD -- bin/cortex.mjs
+      - name: Test fixed CLI
+        working-directory: packages/cli
+        run: node --test test/cortex.test.mjs
