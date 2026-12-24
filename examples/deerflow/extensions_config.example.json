@@ -1,0 +1,17 @@
+{
+  "mcpServers": {
+    "knolo": {
+      "enabled": true,
+      "type": "stdio",
+      "command": "npx",
+      "args": [
+        "-y",
+        "@knolo/mcp@0.2.6",
+        "--config",
+        "/absolute/path/to/knolo-mcp.json"
+      ],
+      "env": {},
+      "description": "Read-only Knolo V5 Knowledge Image search, fetch, verify, and query receipt tools"
+    }
+  }
+}
