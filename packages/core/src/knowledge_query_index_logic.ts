@@ -375,50 +375,78 @@ function ownField<T = unknown>(
   return hasOwn(value, key) ? value[key] : undefined;
 }
 
+const weakRefDeref =
+  typeof WeakRef === 'function' ? WeakRef.prototype.deref : undefined;
+const finalizationRegistryUnregister =
+  typeof FinalizationRegistry === 'function'
+    ? FinalizationRegistry.prototype.unregister
+    : undefined;
+
 function isPlainObject(value: unknown): value is Record<string, unknown> {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return false;
-  if (ArrayBuffer.isView(value)) return false;
-  if (typedArrayTagGetter) {
-    try {
-      if (typedArrayTagGetter.call(value) !== undefined) return false;
-    } catch {
-      /* not a TypedArray */
+  if (!value || typeof value !== 'object') return false;
+  try {
+    if (Array.isArray(value)) return false;
+    if (ArrayBuffer.isView(value)) return false;
+    if (typedArrayTagGetter) {
+      try {
+        if (typedArrayTagGetter.call(value) !== undefined) return false;
+      } catch {
+        /* not a TypedArray */
+      }
     }
-  }
-  if (hasInternalSlot(dataViewByteLengthGetter, value)) return false;
-  if (hasInternalSlot(arrayBufferByteLengthGetter, value)) return false;
-  if (hasInternalSlot(sharedArrayBufferByteLength, value)) return false;
-  if (hasInternalSlot(mapSizeGetter, value)) return false;
-  if (hasInternalSlot(setSizeGetter, value)) return false;
-  if (hasInternalSlot(dateValueOf, value)) return false;
-  if (hasInternalSlot(regExpSourceGetter, value)) return false;
-  if (hasInternalSlot(numberValueOf, value)) return false;
-  if (hasInternalSlot(stringValueOf, value)) return false;
-  if (hasInternalSlot(booleanValueOf, value)) return false;
-  if (hasInternalSlot(symbolValueOf, value)) return false;
-  if (hasInternalSlot(bigIntValueOf, value)) return false;
-  try {
-    weakMapHas.call(value, value);
-    return false;
+    if (hasInternalSlot(dataViewByteLengthGetter, value)) return false;
+    if (hasInternalSlot(arrayBufferByteLengthGetter, value)) return false;
+    if (hasInternalSlot(sharedArrayBufferByteLength, value)) return false;
+    if (hasInternalSlot(mapSizeGetter, value)) return false;
+    if (hasInternalSlot(setSizeGetter, value)) return false;
+    if (hasInternalSlot(dateValueOf, value)) return false;
+    if (hasInternalSlot(regExpSourceGetter, value)) return false;
+    if (hasInternalSlot(numberValueOf, value)) return false;
+    if (hasInternalSlot(stringValueOf, value)) return false;
+    if (hasInternalSlot(booleanValueOf, value)) return false;
+    if (hasInternalSlot(symbolValueOf, value)) return false;
+    if (hasInternalSlot(bigIntValueOf, value)) return false;
+    try {
+      weakMapHas.call(value, value);
+      return false;
+    } catch {
+      /* not a WeakMap */
+    }
+    try {
+      weakSetHas.call(value, value);
+      return false;
+    } catch {
+      /* not a WeakSet */
+    }
+    if (weakRefDeref) {
+      try {
+        weakRefDeref.call(value);
+        return false;
+      } catch {
+        /* not a WeakRef */
+      }
+    }
+    if (finalizationRegistryUnregister) {
+      try {
+        finalizationRegistryUnregister.call(value, value);
+        return false;
+      } catch {
+        /* not a FinalizationRegistry */
+      }
+    }
+    try {
+      promiseThen.call(value, noop, noop);
+      return false;
+    } catch {
+      /* not a Promise */
+    }
+    if (hasErrorBrand(value)) return false;
+    if (objectToString.call(value) === '[object Arguments]') return false;
+    const proto = Object.getPrototypeOf(value);
+    return proto === Object.prototype || proto === null;
   } catch {
-    /* not a WeakMap */
-  }
-  try {
-    weakSetHas.call(value, value);
     return false;
-  } catch {
-    /* not a WeakSet */
   }
-  try {
-    promiseThen.call(value, noop, noop);
-    return false;
-  } catch {
-    /* not a Promise */
-  }
-  if (hasErrorBrand(value)) return false;
-  if (objectToString.call(value) === '[object Arguments]') return false;
-  const proto = Object.getPrototypeOf(value);
-  return proto === Object.prototype || proto === null;
 }
 
 function isUint8Array(value: unknown): value is Uint8Array {
