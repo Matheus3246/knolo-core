@@ -699,6 +699,74 @@ test('a private-key or token match writes no new image', async () => {
   }
 });
 
+test('a refused build names the files that hold secrets, but never the secrets', async () => {
+  const home = await tempHome();
+  try {
+    const grok = path.join(home, 'grok');
+    const topicDir = path.join(grok, 'memory-v2', 'topics');
+    const filesDir = path.join(home, 'notes');
+    await mkdir(topicDir, { recursive: true });
+    await mkdir(filesDir, { recursive: true });
+    await writeFile(path.join(filesDir, 'clean.md'), '# Clean\nplain text\n');
+    await writeFile(
+      path.join(filesDir, 'setup.md'),
+      '# Setup\nplain text\n# Keys\nAPI_KEY=abcd1234\n'
+    );
+    const token = 'ghp_1234567890abcdefghij';
+    await writeFile(path.join(filesDir, `${token}.md`), 'clean body text\n');
+    await writeFile(
+      path.join(topicDir, 'note.md'),
+      'DB_PASSWORD=hunter2hunter2\n'
+    );
+    const config = {
+      output: path.join(home, 'out'),
+      grokHome: grok,
+      agents: ['box'],
+      scopes: {
+        files: { roots: [filesDir] },
+        skills: { roots: [] },
+        memory: { roots: [path.join(grok, 'memory-v2')] },
+        transcripts: { roots: [] },
+      },
+    };
+    await assert.rejects(
+      () => buildBox(config, new Date('2026-11-05T00:00:00.000Z')),
+      (error) => {
+        assert.equal(error.code, 'BOX_SECRET');
+        assert.match(error.message, /No new image was written/);
+        // The heading above the key starts a chunk, so its lines are named.
+        assert.match(error.message, /setup\.md lines 3-\d+ \(env-secret\)/);
+        assert.match(error.message, /note\.md lines 1-\d+ \(env-secret\)/);
+        assert.match(
+          error.message,
+          /a file in the files scope whose name matches \(github-token\)/
+        );
+        for (const hidden of ['clean.md', 'abcd1234', 'hunter2', token]) {
+          assert.equal(error.message.includes(hidden), false, hidden);
+        }
+        return true;
+      }
+    );
+
+    for (let index = 0; index < 30; index += 1) {
+      await writeFile(
+        path.join(filesDir, `key-${index}.md`),
+        'API_KEY=abcd1234\n'
+      );
+    }
+    await assert.rejects(
+      () => buildBox(config, new Date('2026-11-05T00:00:00.000Z')),
+      (error) => {
+        assert.equal(error.message.split('\n').length, 12);
+        assert.match(error.message, /and 23 more$/);
+        return true;
+      }
+    );
+  } finally {
+    await rm(home, { recursive: true, force: true });
+  }
+});
+
 test('ordinary prose and safe assignments still build while metadata secrets are refused', async () => {
   const home = await tempHome();
   try {

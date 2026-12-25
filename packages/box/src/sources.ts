@@ -142,9 +142,10 @@ export async function collectCorpora(
       scope === 'transcripts'
         ? await collectTranscripts(resolved)
         : await collectFiles(resolved, scope);
-    assertNoSecrets(corpus.chunks);
     corpora.push(corpus);
   }
+  // Check every scope before failing, so one build names all the files to fix.
+  assertNoSecrets(corpora.flatMap((corpus) => corpus.chunks));
   return corpora;
 }
 
@@ -695,7 +696,10 @@ function displayPath(
   return `${path.basename(scopeRoot)}/${relative}`;
 }
 
+const SECRET_PLACES_SHOWN = 10;
+
 function assertNoSecrets(chunks: readonly IndexedChunk[]): void {
+  const places = new Set<string>();
   for (const chunk of chunks) {
     // Check both chunk text and citation/meta fields so build matches checkKnowledgePublishV5.
     const candidateText = [
@@ -713,12 +717,25 @@ function assertNoSecrets(chunks: readonly IndexedChunk[]): void {
       .join('\n');
     const matched = matchKnowledgePublishSecretsV5(candidateText);
     if (matched.length > 0) {
-      throw new BoxError(
-        'BOX_SECRET',
-        `Indexed content matched a publish secret check (${matched.join(', ')}). No new image was written.`
-      );
+      // Name the place, never the text. A file name can hold a secret too.
+      const place =
+        matchKnowledgePublishSecretsV5(chunk.source).length > 0
+          ? `a file in the ${chunk.scope} scope whose name matches`
+          : `${chunk.source} ${chunk.locator}`;
+      places.add(`${place} (${matched.join(', ')})`);
     }
   }
+  if (places.size === 0) return;
+  const shown = [...places].slice(0, SECRET_PLACES_SHOWN);
+  if (places.size > shown.length) {
+    shown.push(`and ${places.size - shown.length} more`);
+  }
+  throw new BoxError(
+    'BOX_SECRET',
+    `Indexed content matched a publish secret check. No new image was written.\n${shown
+      .map((place) => `  ${place}`)
+      .join('\n')}`
+  );
 }
 
 export function utf8(text: string): Uint8Array {
