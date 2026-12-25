@@ -74,87 +74,162 @@ export function deserializeMemoryLog(data: Uint8Array): MemoryLogV1 {
 }
 
 export function applyMemoryLog(log: MemoryLogV1): MemoryEngramV1[] {
-  const memories = new Map<string, MemoryEngramV1>();
-  const tombstones = new Set<string>();
+  return replayMemoryLog(log).memories.slice();
+}
+
+/** A finished replay, kept so that one more op does not start from zero. */
+export type MemoryReplay = {
+  /** The ops in log order. */
+  ops: MemoryOpV1[];
+  records: Map<string, MemoryRecord>;
+  /** What `applyMemoryLog()` returns for `ops`. */
+  memories: MemoryEngramV1[];
+  /** False when the log holds an op that remember() and the others never write. */
+  extendable: boolean;
+};
+
+/** What the ops of one memory id add up to. Ops of other ids never change it. */
+type MemoryRecord = {
+  lastOp: MemoryOpV1;
+  forgotten: boolean;
+  memory?: MemoryEngramV1;
   // Labels and links from their own ops. Keep them after the memory exists:
   // merged logs can repeat its remember op, which rebuilds the memory.
-  const addedLabels = new Map<string, Set<string>>();
-  const addedLinks = new Map<string, Map<string, MemoryLinkV1>>();
+  labels: Set<string>;
+  links: Map<string, MemoryLinkV1>;
+};
 
-  for (const op of [...log.ops].sort(compareMemoryOps)) {
-    if (op.op === 'remember') {
-      if (tombstones.has(op.memory.id)) continue;
-
-      const memory = normalizeMemoryInput(op.memory, {
-        actor: op.actor,
-        ts: op.ts,
-      });
-      const mergedLabels = mergeLabels(
-        memory.labels,
-        addedLabels.get(memory.id)
-      );
-      const mergedLinks = mergeLinks(
-        memory.id,
-        memory.links,
-        addedLinks.get(memory.id)
-      );
-
-      memories.set(memory.id, {
-        ...memory,
-        labels: mergedLabels,
-        links: mergedLinks,
-      });
-      continue;
-    }
-
-    if (op.op === 'forget') {
-      memories.delete(op.id);
-      tombstones.add(op.id);
-      addedLabels.delete(op.id);
-      addedLinks.delete(op.id);
-      continue;
-    }
-
-    if (op.op === 'label') {
-      if (tombstones.has(op.id)) continue;
-      const labels = validateMemoryLabelsInCodeUnitOrder(op.labels);
-      const added = addedLabels.get(op.id) ?? new Set<string>();
-      for (const label of labels) added.add(label);
-      addedLabels.set(op.id, added);
-      const memory = memories.get(op.id);
-      if (memory) {
-        memories.set(op.id, {
-          ...memory,
-          labels: validateMemoryLabelsInCodeUnitOrder([
-            ...memory.labels,
-            ...labels,
-          ]),
-        });
-      }
-      continue;
-    }
-
-    if (tombstones.has(op.from)) continue;
-    const link = createLink(op);
-    const added = addedLinks.get(op.from) ?? new Map<string, MemoryLinkV1>();
-    added.set(link.id, link);
-    addedLinks.set(op.from, added);
-    const memory = memories.get(op.from);
-    if (memory) {
-      memories.set(op.from, {
-        ...memory,
-        links: mergeLinks(memory.id, memory.links, new Map([[link.id, link]])),
-      });
+export function replayMemoryLog(log: MemoryLogV1): MemoryReplay {
+  const ops = [...log.ops];
+  const records = new Map<string, MemoryRecord>();
+  let extendable = true;
+  for (const op of [...ops].sort(compareMemoryOps)) {
+    // A memory can be stored under an id that is not the id of its content, and
+    // ops without a real time or actor have no fixed place in the order.
+    if (
+      applyMemoryOp(records, op) !== memoryOpTarget(op) ||
+      !Number.isFinite(op.ts) ||
+      typeof op.actor !== 'string'
+    ) {
+      extendable = false;
     }
   }
+  const memories: MemoryEngramV1[] = [];
+  for (const record of records.values()) {
+    const memory = readMemoryRecord(record);
+    if (memory) memories.push(memory);
+  }
+  return { ops, records, memories: memories.sort(compareMemories), extendable };
+}
 
-  return [...memories.values()]
-    .map((memory) => ({
-      ...memory,
-      labels: [...memory.labels].sort(compareCodeUnits),
-      links: [...memory.links].sort((a, b) => compareCodeUnits(a.id, b.id)),
-    }))
-    .sort((a, b) => a.ts - b.ts || compareCodeUnits(a.id, b.id));
+/**
+ * Appends `op` to a replay, in place, with the result of a replay of the longer
+ * log. Only the memory that the op is about is worked out again.
+ */
+export function extendMemoryReplay(
+  replay: MemoryReplay,
+  op: MemoryOpV1
+): MemoryReplay {
+  const { ops, records, memories } = replay;
+  ops.push(op);
+  if (!replay.extendable) return replayMemoryLog({ version: 1, ops });
+
+  const id = memoryOpTarget(op);
+  const before = records.get(id);
+  if (before?.memory) {
+    memories.splice(
+      memories.findIndex((memory) => memory.id === id),
+      1
+    );
+  }
+  if (before && compareMemoryOps(before.lastOp, op) > 0) {
+    // The op belongs before one that is already applied.
+    records.delete(id);
+    ops
+      .filter((other) => memoryOpTarget(other) === id)
+      .sort(compareMemoryOps)
+      .forEach((other) => applyMemoryOp(records, other));
+  } else if (applyMemoryOp(records, op) !== id) {
+    return replayMemoryLog({ version: 1, ops });
+  }
+
+  const memory = readMemoryRecord(records.get(id)!);
+  if (memory) {
+    let at = memories.length;
+    while (at > 0 && compareMemories(memories[at - 1], memory) > 0) at -= 1;
+    memories.splice(at, 0, memory);
+  }
+  return replay;
+}
+
+function memoryOpTarget(op: MemoryOpV1): string {
+  if (op.op === 'remember') return op.memory.id;
+  return op.op === 'forget' || op.op === 'label' ? op.id : op.from;
+}
+
+/** Applies ops that arrive in replay order. Returns the id it applied `op` to. */
+function applyMemoryOp(
+  records: Map<string, MemoryRecord>,
+  op: MemoryOpV1
+): string {
+  const target = memoryOpTarget(op);
+  if (op.op !== 'forget' && records.get(target)?.forgotten) {
+    records.get(target)!.lastOp = op;
+    return target;
+  }
+  if (op.op === 'remember') {
+    const memory = normalizeMemoryInput(op.memory, {
+      actor: op.actor,
+      ts: op.ts,
+    });
+    memoryRecord(records, memory.id, op).memory = memory;
+    return memory.id;
+  }
+  if (op.op === 'forget') {
+    const record = memoryRecord(records, target, op);
+    record.forgotten = true;
+    record.memory = undefined;
+    record.labels.clear();
+    record.links.clear();
+    return target;
+  }
+  if (op.op === 'label') {
+    const labels = validateMemoryLabelsInHostOrder(op.labels);
+    const record = memoryRecord(records, target, op);
+    for (const label of labels) record.labels.add(label);
+    return target;
+  }
+  const link = createLink(op);
+  memoryRecord(records, target, op).links.set(link.id, link);
+  return target;
+}
+
+function memoryRecord(
+  records: Map<string, MemoryRecord>,
+  id: string,
+  lastOp: MemoryOpV1
+): MemoryRecord {
+  let record = records.get(id);
+  if (!record) {
+    record = { lastOp, forgotten: false, labels: new Set(), links: new Map() };
+    records.set(id, record);
+  }
+  record.lastOp = lastOp;
+  return record;
+}
+
+function readMemoryRecord(record: MemoryRecord): MemoryEngramV1 | undefined {
+  const { memory, labels, links } = record;
+  if (!memory) return undefined;
+  return {
+    ...memory,
+    labels: [...new Set([...memory.labels, ...labels])].sort(compareCodeUnits),
+    links: [...links.values()].sort((a, b) => compareCodeUnits(a.id, b.id)),
+  };
+}
+
+function compareMemories(a: MemoryEngramV1, b: MemoryEngramV1): number {
+  return a.ts - b.ts || compareCodeUnits(a.id, b.id);
 }
 
 function normalizeMemoryLog(log: MemoryLogV1): MemoryLogV1 {
@@ -365,29 +440,6 @@ function stableSerializeMemoryOp(op: MemoryOpV1): string {
   }
 
   return ['link', op.from, op.to, op.relation, op.confidence ?? ''].join('|');
-}
-
-function mergeLabels(labels: string[], pending?: Set<string>): string[] {
-  if (!pending || pending.size === 0) return [...labels].sort(compareCodeUnits);
-  return validateMemoryLabelsInCodeUnitOrder([...labels, ...pending]);
-}
-
-function mergeLinks(
-  fromId: string,
-  links: MemoryLinkV1[],
-  pending?: Map<string, MemoryLinkV1>
-): MemoryLinkV1[] {
-  const map = new Map<string, MemoryLinkV1>(
-    links.map((link) => [link.id, link])
-  );
-  if (pending) {
-    for (const [id, link] of pending) {
-      if (link.from === fromId) {
-        map.set(id, link);
-      }
-    }
-  }
-  return [...map.values()].sort((a, b) => compareCodeUnits(a.id, b.id));
 }
 
 function createLink(op: Extract<MemoryOpV1, { op: 'link' }>): MemoryLinkV1 {

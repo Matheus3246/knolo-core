@@ -8,10 +8,12 @@ import {
 } from './engram.js';
 import {
   appendMemoryOp,
-  applyMemoryLog,
   createMemoryLog,
+  extendMemoryReplay,
+  replayMemoryLog,
   type MemoryLogV1,
   type MemoryOpV1,
+  type MemoryReplay,
 } from './log.js';
 import { validateMemoryLabels } from './label.js';
 
@@ -163,6 +165,31 @@ type CortexSnapshot = {
   log: MemoryLogV1;
 };
 
+// The replay behind the newest cortex of a chain of writes, by the last op of its
+// log. The next write takes it and extends it, so an agent does not replay its
+// whole past for each new memory.
+const replays = new WeakMap<MemoryOpV1, MemoryReplay>();
+
+function replayWith(log: MemoryLogV1, op: MemoryOpV1): MemoryReplay {
+  const lastOp = log.ops[log.ops.length - 1];
+  const replay = replays.get(lastOp);
+  // An older cortex, or a log that a caller changed, holds other ops.
+  if (
+    replay?.ops.length !== log.ops.length ||
+    log.ops.some((known, index) => known !== replay.ops[index])
+  ) {
+    return replayMemoryLog(appendMemoryOp(log, op));
+  }
+  replays.delete(lastOp);
+  return extendMemoryReplay(replay, op);
+}
+
+function rememberReplay(replay: MemoryReplay): MemoryEngramV1[] {
+  const { ops, memories } = replay;
+  if (ops.length > 0) replays.set(ops[ops.length - 1], replay);
+  return memories.slice();
+}
+
 function snapshotCortex(cortex: CortexV1): CortexSnapshot {
   if (!isPlainRecord(cortex)) {
     throw new Error('Cortex must be a plain object.');
@@ -207,7 +234,7 @@ export function createCortex(opts: {
     actor: normalizeMemoryActor((rawActor as string | undefined) ?? 'cortex'),
     now: (rawNow as (() => number) | undefined) ?? (() => Date.now()),
     log,
-    memories: applyMemoryLog(log),
+    memories: rememberReplay(replayMemoryLog(log)),
   };
 }
 
@@ -345,7 +372,7 @@ function applyWrite<T extends object>(
   extra: T
 ): CortexWriteResult<T & { op: MemoryOpV1 }> {
   const log = appendMemoryOp(cortex.log, op);
-  const memories = applyMemoryLog(log);
+  const memories = rememberReplay(replayWith(cortex.log, op));
   return {
     ...extra,
     op,

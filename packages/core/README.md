@@ -785,6 +785,9 @@ import {
 - `consolidateMemories()` converts selected memories back into `BuildInputDoc[]`
 - `memoryToClaimOps()` emits deterministic ClaimGraph ops for memory nodes, labels, and links
 
+A write only works out the memory it changes. The other entries of `memories` and
+`log` are shared with the cortex before it, so treat them as read-only.
+
 The full example lives in [`examples/memory-overlay/README.md`](../../examples/memory-overlay/README.md).
 
 ---
