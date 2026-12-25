@@ -831,7 +831,8 @@ function parseFrontmatterBlock(text: string): ExtractedFreshnessMetadataV1 {
   const block = text.slice(4, end);
   const raw: Record<string, unknown> = Object.create(null);
 
-  for (const line of block.split('\n')) {
+  const lines = block.split('\n');
+  for (const [index, line] of lines.entries()) {
     if (!line || line.startsWith(' ') || line.startsWith('\t')) continue;
     const trimmed = line.trim();
     if (!trimmed || trimmed.startsWith('#')) continue;
@@ -848,7 +849,9 @@ function parseFrontmatterBlock(text: string): ExtractedFreshnessMetadataV1 {
     ) {
       continue;
     }
-    const rhs = stripYamlScalar(trimmed.slice(colon + 1).trim());
+    const inline = trimmed.slice(colon + 1).trim();
+    const rhs =
+      readYamlBlock(inline, lines.slice(index + 1)) ?? stripYamlScalar(inline);
     if (rhs !== undefined) raw[key] = rhs;
   }
   return extractFromRecord(raw);
@@ -1160,6 +1163,36 @@ function compareEntryInputs(
 
 function cmpStr(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
+}
+
+/**
+ * A value on the lines below its key, as one line: a block scalar after `>` or
+ * `|`, or a list, whose items are joined with a comma. Undefined for a value
+ * that starts beside its key.
+ */
+function readYamlBlock(inline: string, below: string[]): string | undefined {
+  if (/^[>|][-+1-9]*(?:\s+#.*)?$/u.test(inline)) {
+    const end = below.findIndex((line) => /^\S/u.test(line));
+    return below
+      .slice(0, end < 0 ? undefined : end)
+      .map((line) => line.trim())
+      .filter((line) => line)
+      .join(' ');
+  }
+  if (inline && !inline.startsWith('#')) return undefined;
+  const items: string[] = [];
+  let dash = -1;
+  for (const line of below) {
+    if (/^\s*(?:#.*)?$/u.test(line)) continue;
+    const indent = line.search(/\S/u);
+    // The rest of an item, such as the other keys of a map.
+    if (dash >= 0 && indent > dash) continue;
+    if (!/^\s*-\s/u.test(line)) break;
+    dash = indent;
+    const text = stripYamlScalar(line.slice(indent + 1).trim());
+    if (text !== undefined) items.push(text);
+  }
+  return items.length > 0 ? items.join(', ') : undefined;
 }
 
 function hasOwn(value: object, key: PropertyKey): boolean {
