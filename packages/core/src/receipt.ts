@@ -1,4 +1,5 @@
 import type { Pack } from './pack.runtime.js';
+import { PackState } from './pack_state.js';
 import type { QueryOptions, QueryWithPlanResult } from './query.js';
 import { queryWithPlan } from './query.js';
 import { createPackFingerprint } from './semantic/sidecar.js';
@@ -204,7 +205,22 @@ function isNonNegativeSafeInt(value: unknown): value is number {
   );
 }
 
+const knownDigests = new WeakMap<Pack, { state: PackState; digest: string }>();
+
 export function packDigest(pack: Pack): string {
+  // Packs are mutable in memory, so every call checks the whole pack. To
+  // compare it with the state of the last digest is much cheaper than to
+  // serialize and hash it again.
+  const known = knownDigests.get(pack);
+  if (known?.state.matches(pack)) return known.digest;
+  const digest = computePackDigest(pack);
+  const state = PackState.of(pack);
+  if (state) knownDigests.set(pack, { state, digest });
+  else knownDigests.delete(pack);
+  return digest;
+}
+
+function computePackDigest(pack: Pack): string {
   // Use the mounted retrieval state rather than trusting the container's
   // stored digest. Packs are mutable in memory, and receipts must not remain
   // valid after postings, chunks, metadata, or other retrieval inputs change.
