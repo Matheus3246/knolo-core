@@ -31,6 +31,7 @@ const KIND_ORDER = {
   method: 2,
   function: 3,
   export: 4,
+  callback: 5,
 } as const;
 
 export type CodeKind = keyof typeof KIND_ORDER;
@@ -60,7 +61,7 @@ export async function scanWorkspace(root: string): Promise<CodeChunk[]> {
       'No TypeScript, JavaScript, or Python files were found.'
     );
   }
-  const chunks: CodeChunk[] = [];
+  const found: CodeChunk[] = [];
   for (const file of files) {
     const relative = toPosix(path.relative(resolved, file));
     assertPortablePath(relative);
@@ -91,15 +92,17 @@ export async function scanWorkspace(root: string): Promise<CodeChunk[]> {
       path.extname(file) === '.py'
         ? scanPython(relative, text)
         : scanTypeScript(relative, text);
-    if (extracted.length > MAX_CHUNKS_PER_FILE) {
+    const kept = withinLimit(extracted, MAX_CHUNKS_PER_FILE);
+    if (kept.length > MAX_CHUNKS_PER_FILE) {
       throw new CodeImageError(
         'CODE_TOO_MANY_CHUNKS',
         `${relative} has more than ${MAX_CHUNKS_PER_FILE} chunks.`
       );
     }
-    chunks.push(...extracted);
-    chunks.push(structureChunk(relative, text, extracted));
+    found.push(...kept);
+    found.push(structureChunk(relative, text, extracted));
   }
+  const chunks = withinLimit(found, MAX_DOCS);
   chunks.sort(compareChunks);
   assignUniqueIds(chunks);
   if (chunks.length > MAX_DOCS) {
@@ -109,6 +112,13 @@ export async function scanWorkspace(root: string): Promise<CodeChunk[]> {
     );
   }
   return chunks;
+}
+
+/** Leave the callbacks out when the declarations alone fit in the limit. */
+function withinLimit(chunks: CodeChunk[], limit: number): CodeChunk[] {
+  return chunks.length > limit
+    ? chunks.filter((chunk) => chunk.kind !== 'callback')
+    : chunks;
 }
 
 async function collectFiles(root: string, realRoot: string): Promise<string[]> {
@@ -286,7 +296,106 @@ function scanTypeScript(filePath: string, text: string): CodeChunk[] {
     ts.forEachChild(node, (child) => visit(child, false));
   };
   visit(source, false);
+  return [...chunks, ...scanCallbacks(source, filePath)];
+}
+
+/** Calls whose callback holds more titled calls, as in test files. */
+const GROUP = /(?:^|\.)[fx]?(?:describe|context|suite)(?:\.|$)/u;
+
+/**
+ * Find the calls that give a callback a title: tests, routes, and listeners.
+ * The calls inside such a callback belong to it. A signature starts with the
+ * groups that open right before the call.
+ */
+function scanCallbacks(source: ts.SourceFile, filePath: string): CodeChunk[] {
+  const chunks: CodeChunk[] = [];
+  let opened: string[] = [];
+  const visit = (node: ts.Node, groups: string[]) => {
+    if (isFunctionLike(node) && !isForEachCallback(node)) return;
+    if (ts.isClassLike(node)) return;
+    const call = ts.isExpressionStatement(node)
+      ? titledCall(source, node.expression)
+      : undefined;
+    if (!call) {
+      ts.forEachChild(node, (child) => visit(child, groups));
+      return;
+    }
+    const indent = '  '.repeat(groups.length);
+    const line = `${indent}${call.callee}(${call.title})`;
+    if (GROUP.test(call.callee)) {
+      const outer = opened;
+      opened = [...opened, line];
+      ts.forEachChild(call.callback, (child) =>
+        visit(child, [...groups, call.title])
+      );
+      if (opened.length > 0) opened = outer;
+      return;
+    }
+    const name = [...groups, call.title].join(' ').replace(/\W+/gu, ' ').trim();
+    chunks.push({
+      ...nodeChunk(source, filePath, node, 'callback', name),
+      signature: [...opened, line].join('\n'),
+    });
+    opened = [];
+  };
+  visit(source, []);
   return chunks;
+}
+
+/** Such a callback runs in place, so its calls are calls of the block. */
+function isForEachCallback(node: ts.FunctionLikeDeclaration): boolean {
+  const { parent } = node;
+  return (
+    ts.isCallExpression(parent) &&
+    calleeName(parent.expression).endsWith('.forEach')
+  );
+}
+
+/** Read a call such as `it('title', () => {..})` or `app.get('/path', ..)`. */
+function titledCall(
+  source: ts.SourceFile,
+  expression: ts.Expression
+): { callee: string; title: string; callback: ts.Node } | undefined {
+  const call = ts.isAwaitExpression(expression)
+    ? expression.expression
+    : expression;
+  if (!ts.isCallExpression(call)) return undefined;
+  const [title, ...rest] = call.arguments;
+  const callback = findCallback(rest);
+  if (!title || !callback) return undefined;
+  const callee = calleeName(call.expression);
+  if (!isTitle(title) && !GROUP.test(callee)) return undefined;
+  return { callee, title: title.getText(source), callback };
+}
+
+function isTitle(node: ts.Expression): boolean {
+  return (
+    ts.isStringLiteralLike(node) ||
+    ts.isTemplateExpression(node) ||
+    (ts.isBinaryExpression(node) && isTitle(node.left))
+  );
+}
+
+/** The callback can be wrapped, as in `app.get('/', auth, wrap(() => {..}))`. */
+function findCallback(values: readonly ts.Expression[]): ts.Node | undefined {
+  for (const value of values) {
+    if (isFunctionLike(value)) return value;
+    const wrapped =
+      ts.isCallExpression(value) && value.arguments.find(isFunctionLike);
+    if (wrapped) return wrapped;
+  }
+  return undefined;
+}
+
+/** The names of `test.describe.only` and `it.each([..])`, without arguments. */
+function calleeName(expression: ts.Expression): string {
+  if (ts.isPropertyAccessExpression(expression)) {
+    return `${calleeName(expression.expression)}.${expression.name.text}`;
+  }
+  if (ts.isCallExpression(expression)) return calleeName(expression.expression);
+  if (ts.isTaggedTemplateExpression(expression))
+    return calleeName(expression.tag);
+  return ts.isIdentifier(expression) ? expression.text : '';
 }
 
 function isExpressionWrapper(

@@ -13,7 +13,7 @@ Before reading whole source files for a navigation, explanation, or edit task:
 1. Call `code_image_status`.
 2. If `built` is false, call `code_image_build` on the workspace root.
 3. Call `code_image_structure` for the file path or symbol.
-4. Call `code_image_query` with `topK` 5. Leave query expansion off. The tool already does.
+4. Call `code_image_query` with `topK` 5. Leave query expansion off. The tool already does. Set `type` to `callback` to find tests and routes by their title.
 5. Call `code_image_expand` only for one chunk id that the task must see in full.
 
 Pass `root` only when the workspace is not the working directory of the MCP server. The image and pin are written to `<root>/.knolo/`.

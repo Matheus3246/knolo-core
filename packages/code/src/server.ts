@@ -15,7 +15,14 @@ const readOnly = {
   openWorldHint: false,
 } as const;
 
-const kinds = z.enum(['structure', 'class', 'method', 'function', 'export']);
+const kinds = z.enum([
+  'structure',
+  'class',
+  'method',
+  'function',
+  'export',
+  'callback',
+]);
 
 export function createCodeMcpServer(): McpServer {
   const server = new McpServer({ name: 'knolo-code', version: '0.1.0' });

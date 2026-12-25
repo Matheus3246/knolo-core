@@ -18,6 +18,7 @@ const KINDS = new Set<CodeKind>([
   'method',
   'function',
   'export',
+  'callback',
 ]);
 
 export type CodeToolChunk = {
@@ -368,7 +369,7 @@ function parseHeading(
   heading: string
 ): Omit<CodeToolChunk, 'text'> | undefined {
   const match =
-    /^\[(structure\/[^\]]+|chunk\/[^\]]+)\] (structure|class|method|function|export) ([A-Za-z0-9_$]+) L(\d+)-L(\d+)$/u.exec(
+    /^\[(structure\/[^\]]+|chunk\/[^\]]+)\] (structure|class|method|function|export|callback) ([A-Za-z0-9_$]+) L(\d+)-L(\d+)$/u.exec(
       heading
     );
   if (!match) return undefined;

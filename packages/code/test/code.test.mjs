@@ -469,6 +469,130 @@ test('mixed JavaScript exports retain individual ranges and signatures', async (
   );
 });
 
+test('tests, routes, and listeners are indexed by their title', async () => {
+  const dir = await mkdirTemp();
+  await writeFile(
+    path.join(dir, 'server.test.js'),
+    [
+      "const app = require('express')();", // 1
+      "app.get('/users/:id', auth, wrap(async (req, res) => {",
+      "  res.on('finish', () => {});",
+      '}));',
+      "describe('users', { timeout: 9 }, function () {", // 5
+      "  beforeEach(() => reset('users'));",
+      "  describe('when empty', () => {",
+      "    it('answers 404', (done) => {",
+      "      helper('inner', () => {});",
+      '    });', // 10
+      "    it.each([[1, 'a']])('takes %i', async (n) => {});",
+      '  });',
+      "  context.skip('without tests', () => {});",
+      "  ['a', 'b'].forEach((name) => {",
+      "    it('finds ' + name, () => {});", // 15
+      '  });',
+      '});',
+      'if (process.env.CI) {',
+      '  await test(`adds ${2}`, { skip: true }, () => {});',
+      '}', // 20
+      "console.log('ready');",
+      'suite(Users.name, () => { test.only("runs", () => {}); });',
+      'function register(router) {',
+      "  router.get('/late', () => {});",
+      '}', // 25
+    ].join('\n')
+  );
+  const chunks = await code.scanWorkspace(dir);
+  assert.deepEqual(
+    chunks
+      .filter((chunk) => chunk.kind !== 'structure')
+      .map((chunk) => chunk.id.slice('chunk/server.test.js#'.length)),
+    [
+      'L23-L25/function/register',
+      'L2-L4/callback/users_id',
+      'L8-L10/callback/users_when_empty_answers_404',
+      'L11-L11/callback/users_when_empty_takes_i',
+      'L15-L15/callback/users_finds_name',
+      'L19-L19/callback/adds_2',
+      'L22-L22/callback/Users_name_runs',
+    ]
+  );
+  assert.equal(
+    chunks.find((chunk) => chunk.kind === 'structure').text,
+    [
+      'file server.test.js',
+      'function register(router)',
+      "app.get('/users/:id')",
+      "describe('users')",
+      "  describe('when empty')",
+      "    it('answers 404')",
+      "    it.each('takes %i')",
+      "  it('finds ' + name)",
+      'test(`adds ${2}`)',
+      'suite(Users.name)',
+      '  test.only("runs")',
+      '',
+    ].join('\n')
+  );
+});
+
+test('a test is found by its title and filtered by its kind', async () => {
+  const dir = await mkdirTemp();
+  const body = [
+    "it('rejects an expired token', () => {",
+    '  assert.throws(() => verify(old));',
+    '});',
+  ].join('\n');
+  await writeFile(
+    path.join(dir, 'token.test.mjs'),
+    `describe('verify', () => {\n${body}\n});\n`
+  );
+  await writeFile(
+    path.join(dir, 'token.mjs'),
+    'export function verify(token) { return "expired token"; }\n'
+  );
+  await code.buildCodeImage(dir);
+  const ask = async (type) => {
+    const result = await code.codeImageQuery({
+      root: dir,
+      query: 'expired token',
+      type,
+    });
+    assert.equal(result.ok, true);
+    return result.chunks;
+  };
+  const [hit, ...others] = await ask('callback');
+  assert.deepEqual(others, []);
+  assert.equal(hit.text, body);
+  assert.equal(
+    hit.id,
+    'chunk/token.test.mjs#L2-L4/callback/verify_rejects_an_expired_token'
+  );
+  const expanded = await code.codeImageExpand({ root: dir, chunkId: hit.id });
+  assert.equal(expanded.chunks[0].text, body);
+  assert.deepEqual(
+    (await ask('function')).map((chunk) => chunk.name),
+    ['verify']
+  );
+});
+
+test('tests do not push a file over its chunk limit', async () => {
+  const dir = await mkdirTemp();
+  const tests = Array.from(
+    { length: code.MAX_CHUNKS_PER_FILE },
+    (_, index) => `test('case ${index}', () => {});`
+  );
+  await writeFile(
+    path.join(dir, 'many.test.js'),
+    ['function helper() {}', ...tests].join('\n')
+  );
+  const chunks = await code.scanWorkspace(dir);
+  assert.deepEqual(
+    chunks.map((chunk) => chunk.kind),
+    ['structure', 'function']
+  );
+  assert.match(chunks[0].text, /^test\('case 199'\)$/m);
+});
+
 test('jsx files are scanned', async () => {
   const dir = await mkdirTemp();
   await mkdir(dir, { recursive: true });
