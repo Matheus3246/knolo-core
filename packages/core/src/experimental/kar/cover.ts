@@ -717,26 +717,163 @@ function buildCandidates(
   return candidates;
 }
 
-function* combinations(
-  items: readonly Candidate[],
-  size: number
-): Generator<Candidate[]> {
-  const n = items.length;
-  if (size === 0) {
-    yield [];
-    return;
+type FeasibleCover = {
+  combo: Candidate[];
+  pairs: Record<Frontier, CoveragePair>;
+  counts: Record<Frontier, number>;
+};
+
+/** One requirement of one frontier. */
+type Slot = {
+  need: Need;
+  /** Chosen candidates that carry it. */
+  held: number;
+  /** Index of the last candidate that carries it. */
+  last: number;
+};
+type Need = { needed: number; slots: Slot[] };
+
+type CoverSearch = {
+  /** Sets of one size that meet every floor, in combination order. */
+  covers(size: number): Generator<FeasibleCover>;
+  /** True once more than `maxCoverVisits` combinations were visited. */
+  exceeded(): boolean;
+};
+
+/**
+ * Walks the combinations of `pool` in lexicographic order. A branch that
+ * cannot meet the floors is not walked, but all of its combinations still
+ * count as visits, so `maxCoverVisits` ends the search at the same place as
+ * a walk over every combination.
+ */
+function coverSearch(
+  plan: PlanSnapshot,
+  pool: readonly Candidate[],
+  micros: Record<Frontier, number>
+): CoverSearch {
+  const limit = plan.maxCoverVisits;
+  let visits = 0;
+
+  // `needed` counts the slots of a frontier that are still missing for its
+  // floor. A `nonempty` plan has one slot per frontier.
+  const slotsOf: Slot[][] = pool.map(() => []);
+  const needs = FRONTIERS.map((frontier) => {
+    const names =
+      plan.coverageMode === 'nonempty' ? [null] : plan.requirements[frontier];
+    const need: Need = {
+      needed: neededSlots(names.length, micros[frontier]),
+      slots: [],
+    };
+    for (const name of names) {
+      const slot: Slot = { need, held: 0, last: -1 };
+      need.slots.push(slot);
+      pool.forEach((candidate, index) => {
+        const holds =
+          name === null
+            ? candidate.nonempty.has(frontier)
+            : candidate.requirements.get(frontier)?.has(name);
+        if (!holds) return;
+        slot.last = index;
+        slotsOf[index].push(slot);
+      });
+    }
+    return need;
+  });
+  const chosen: number[] = [];
+
+  const choose = (index: number): void => {
+    chosen.push(index);
+    for (const slot of slotsOf[index]) {
+      if (slot.held === 0) slot.need.needed -= 1;
+      slot.held += 1;
+    }
+  };
+  const release = (index: number): void => {
+    chosen.pop();
+    for (const slot of slotsOf[index]) {
+      slot.held -= 1;
+      if (slot.held === 0) slot.need.needed += 1;
+    }
+  };
+  const missing = (): number => {
+    let total = 0;
+    for (const need of needs) total += Math.max(0, need.needed);
+    return total;
+  };
+  /** How far candidate `index` brings `missing()` down. */
+  const gain = (index: number): number => {
+    const before = missing();
+    choose(index);
+    const after = missing();
+    release(index);
+    return before - after;
+  };
+
+  function* walk(start: number, open: number): Generator<FeasibleCover> {
+    const deficit = missing();
+    if (open === 0) {
+      visits += 1;
+      if (visits > limit || deficit > 0) return;
+      const combo = chosen.map((index) => pool[index]);
+      const { pairs, counts } = coverageOf(plan, combo, micros);
+      yield { combo, pairs, counts };
+      return;
+    }
+    // No `open` candidates from `end` on close the deficit: a needed slot has
+    // no holder there, or even the best gain, taken `open` times, is too small.
+    let end = pool.length - open + 1;
+    for (const { needed, slots } of needs) {
+      if (needed <= 0) continue;
+      const last = slots.map((slot) => (slot.held > 0 ? -1 : slot.last));
+      last.sort((left, right) => right - left);
+      end = Math.min(end, (last[needed - 1] ?? -1) + 1);
+    }
+    let best = 0;
+    for (
+      let index = pool.length - 1;
+      index >= start && best * open < deficit;
+      index -= 1
+    ) {
+      best = Math.max(best, gain(index));
+      if (index < end) end = index + 1;
+    }
+    if (best * open < deficit || end < start) end = start;
+
+    for (let index = start; index < end; index += 1) {
+      if (open === 1 && gain(index) < deficit) {
+        visits += 1;
+      } else {
+        choose(index);
+        yield* walk(index + 1, open - 1);
+        release(index);
+      }
+      if (visits > limit) return;
+    }
+    visits += combinationCount(pool.length - end, open, limit - visits + 1);
   }
-  if (size > n) return;
-  const index = Array.from({ length: size }, (_, i) => i);
-  while (true) {
-    yield index.map((offset) => items[offset]);
-    let cursor = size - 1;
-    while (cursor >= 0 && index[cursor] === n - size + cursor) cursor -= 1;
-    if (cursor < 0) return;
-    index[cursor] += 1;
-    for (let next = cursor + 1; next < size; next += 1)
-      index[next] = index[next - 1] + 1;
+
+  return {
+    covers: (size) => walk(0, size),
+    exceeded: () => visits > limit,
+  };
+}
+
+/** Smallest number of covered slots that passes the floor. */
+function neededSlots(required: number, micros: number): number {
+  const scaled = BigInt(micros) * BigInt(required);
+  return Number((scaled + 999_999n) / 1_000_000n);
+}
+
+/** Number of combinations of `size` out of `n`, or `cap` when there are at least that many. */
+function combinationCount(n: number, size: number, cap: number): number {
+  if (size > n) return 0;
+  const picks = Math.min(size, n - size);
+  let count = 1n;
+  for (let step = 1; step <= picks; step += 1) {
+    count = (count * BigInt(n - picks + step)) / BigInt(step);
+    if (count >= BigInt(cap)) return cap;
   }
+  return Number(count);
 }
 
 function compareIdTuples(
@@ -837,8 +974,7 @@ export function selectCover(
   );
   const pool = minimumCoverPool(planSnapshot, base);
 
-  const limit = planSnapshot.maxCoverVisits;
-  let visits = 0;
+  const search = coverSearch(planSnapshot, pool, micros);
   const exceed = (): CoverOutcome =>
     finish(
       planSnapshot,
@@ -848,49 +984,22 @@ export function selectCover(
       micros
     );
 
-  if (planSnapshot.profile === 'minimum-cover') {
-    const maxSize = Math.min(planSnapshot.cardinalityBound, pool.length);
-    for (let size = 0; size <= maxSize; size += 1) {
-      for (const combo of combinations(pool, size)) {
-        visits += 1;
-        if (visits > limit) return exceed();
-        const scored = coverageOf(planSnapshot, combo, micros);
-        if (scored.ok)
-          return finish(planSnapshot, 'SATISFIED', combo, scored.pairs, micros);
-      }
-    }
-    return finish(
-      planSnapshot,
-      'UNSATISFIED_EVIDENCE_REQUIREMENTS',
-      [],
-      zeroPairs(planSnapshot),
-      micros
-    );
-  }
-
-  let best: {
-    combo: Candidate[];
-    pairs: Record<Frontier, CoveragePair>;
-    counts: Record<Frontier, number>;
-  } | null = null;
+  let best: FeasibleCover | null = null;
   const maxSize = Math.min(planSnapshot.cardinalityBound, pool.length);
   for (let size = 0; size <= maxSize; size += 1) {
-    const feasibleAtSize: {
-      combo: Candidate[];
-      pairs: Record<Frontier, CoveragePair>;
-      counts: Record<Frontier, number>;
-    }[] = [];
-    for (const combo of combinations(pool, size)) {
-      visits += 1;
-      if (visits > limit) return exceed();
-      const scored = coverageOf(planSnapshot, combo, micros);
-      if (scored.ok)
-        feasibleAtSize.push({
-          combo,
-          pairs: scored.pairs,
-          counts: scored.counts,
-        });
+    const feasibleAtSize: FeasibleCover[] = [];
+    for (const cover of search.covers(size)) {
+      if (planSnapshot.profile === 'minimum-cover')
+        return finish(
+          planSnapshot,
+          'SATISFIED',
+          cover.combo,
+          cover.pairs,
+          micros
+        );
+      feasibleAtSize.push(cover);
     }
+    if (search.exceeded()) return exceed();
     if (
       planSnapshot.profile === 'minimum-cover-redundancy-v1' &&
       feasibleAtSize.length > 0
