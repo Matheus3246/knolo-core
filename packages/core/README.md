@@ -781,7 +781,7 @@ import {
 - `forget()` tombstones a memory
 - `labelMemory()` adds labels without mutating the original cortex
 - `linkMemories()` records deterministic memory relationships
-- `recall()` ranks memories with lexical-first scoring
+- `recall()` ranks memories with lexical-first scoring. Query words that few memories contain count more than words that most of them contain
 - `consolidateMemories()` converts selected memories back into `BuildInputDoc[]`
 - `memoryToClaimOps()` emits deterministic ClaimGraph ops for memory nodes, labels, and links
 

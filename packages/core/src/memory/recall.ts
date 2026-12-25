@@ -82,7 +82,7 @@ export function recall(
     }
   });
 
-  const hits = memories
+  const candidates = memories
     .filter((memory) =>
       passesFilters(memory, {
         kindFilters,
@@ -95,8 +95,14 @@ export function recall(
         minConfidence,
       })
     )
-    .map((memory) =>
-      scoreMemory(memory, queryTerms, {
+    .map((memory) => ({ memory, textTerms: readTextTerms(memory) }));
+  const termWeights = weighQueryTerms(
+    queryTerms,
+    candidates.map(({ textTerms }) => textTerms)
+  );
+  const hits = candidates
+    .map(({ memory, textTerms }) =>
+      scoreMemory(memory, textTerms, queryTerms, termWeights, {
         kindFilters,
         labelFilters,
         namespaceFilters,
@@ -173,9 +179,45 @@ function passesFilters(
   return true;
 }
 
+function readTextTerms(memory: MemoryEngramV1): Set<string> {
+  const text = typeof memory.text === 'string' ? memory.text : '';
+  return new Set(tokenize(text).map((token) => token.term));
+}
+
+// A query word that few memories contain says more than one that most of them
+// contain, such as "the" or the name of the user. The weight of a word is its
+// inverse document frequency among the memories that pass the filters.
+function weighQueryTerms(
+  queryTerms: string[],
+  memoryTerms: ReadonlyArray<ReadonlySet<string>>
+): Map<string, number> {
+  const weights = new Map<string, number>();
+  for (const term of new Set(queryTerms)) {
+    const count = memoryTerms.filter((terms) => terms.has(term)).length;
+    weights.set(term, Math.log(1 + memoryTerms.length / Math.max(count, 1)));
+  }
+  return weights;
+}
+
+/** The weight of the query words in the text, as a share of the whole query. */
+function scoreText(
+  termWeights: ReadonlyMap<string, number>,
+  textTerms: ReadonlySet<string>
+): number {
+  let matched = 0;
+  let total = 0;
+  for (const [term, weight] of termWeights) {
+    total += weight;
+    if (textTerms.has(term)) matched += weight;
+  }
+  return total > 0 ? matched / total : 0;
+}
+
 function scoreMemory(
   memory: MemoryEngramV1,
+  textTerms: ReadonlySet<string>,
   queryTerms: string[],
+  termWeights: ReadonlyMap<string, number>,
   filters: {
     kindFilters: string[];
     labelFilters: string[];
@@ -183,12 +225,7 @@ function scoreMemory(
     sourceFilters: string[];
   }
 ): MemoryRecallHitV1 {
-  const lexicalScore = scoreTokenOverlap(
-    queryTerms,
-    tokenize(typeof memory.text === 'string' ? memory.text : '').map(
-      (token) => token.term
-    )
-  );
+  const lexicalScore = scoreText(termWeights, textTerms);
   const kindScore = scoreKind(memory, queryTerms, filters.kindFilters);
   const labelScore = scoreLabelSignal(memory, queryTerms, filters.labelFilters);
   const namespaceScore = scoreNamespaceSignal(
