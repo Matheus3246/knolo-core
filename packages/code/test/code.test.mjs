@@ -657,6 +657,56 @@ test('object-literal methods and accessors inside class bodies are not indexed a
   assert.deepEqual(methods, ['createHandler']);
 });
 
+test('functions assigned to a property are methods', async () => {
+  const dir = await mkdirTemp();
+  await writeFile(
+    path.join(dir, 'app.js'),
+    [
+      "var app = exports = module.exports = require('./proto');", // 1
+      'app.use = function use(fn) {',
+      '  const req = {};',
+      '  req.next = () => fn();',
+      '};', // 5
+      'req.get =',
+      'req.header = function header(name) { return this.headers[name]; };',
+      "app['m-search'] = async (path) => path;",
+      'methods.forEach((method) => {',
+      '  app[method] = function (path) { return this.route(path); };', // 10
+      '});',
+      '(function ($) {',
+      '  $.fn.tip = function () { return $(this); };',
+      '}).call(this, jQuery);',
+      'function define(Promise) {', // 15
+      '  Promise.prototype.spread = function (fn) { return fn; };',
+      '  Promise.local = function () {};',
+      '}',
+      'app.locals = {};',
+      'app.count += 1;', // 20
+      'exports.show = function () {};',
+      'module.exports = function () {};',
+    ].join('\n')
+  );
+  const chunks = await code.scanWorkspace(dir);
+  assert.deepEqual(
+    chunks
+      .filter((chunk) => chunk.kind !== 'structure')
+      .map((chunk) => chunk.id.slice('chunk/app.js#'.length)),
+    [
+      'L2-L5/method/use',
+      'L6-L7/method/get',
+      'L8-L8/method/m_search',
+      'L10-L10/method/method',
+      'L13-L13/method/tip',
+      'L16-L16/method/spread',
+      'L15-L18/function/define',
+    ]
+  );
+  const { text } = chunks.find((chunk) => chunk.kind === 'structure');
+  assert.match(text, /^app\.use = function use\(fn\)/m);
+  assert.match(text, /^req\.get =\nreq\.header = function header\(name\)/m);
+  assert.doesNotMatch(text, /return|next/);
+});
+
 test('class expressions and their methods are indexed without object-literal methods', async () => {
   const dir = await mkdirTemp();
   await writeFile(

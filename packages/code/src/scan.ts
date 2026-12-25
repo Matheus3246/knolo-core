@@ -282,6 +282,11 @@ function scanTypeScript(filePath: string, text: string): CodeChunk[] {
       );
     } else if (ts.isExportDeclaration(node)) {
       chunks.push(nodeChunk(source, filePath, node, 'export', 'exports'));
+    } else if (ts.isExpressionStatement(node)) {
+      const name = assignedMethodName(source, node.expression);
+      if (name) {
+        chunks.push(nodeChunk(source, filePath, node, 'method', name));
+      }
     }
     ts.forEachChild(node, (child) => visit(child, false));
   };
@@ -336,6 +341,60 @@ function classExpressionName(node: ts.ClassExpression): string {
     return nodeName(parent.name, 'anon');
   }
   return 'anon';
+}
+
+/**
+ * Read the name of `app.use = function ..` or `View.prototype.render = ..`. In
+ * a function, only a method of a prototype counts. Other properties are local.
+ */
+function assignedMethodName(
+  source: ts.SourceFile,
+  expression: ts.Expression
+): string | undefined {
+  if (!isAssignment(expression)) return undefined;
+  const { left } = expression;
+  let value: ts.Expression = expression;
+  while (isAssignment(value)) value = value.right;
+  if (!ts.isFunctionExpression(value) && !ts.isArrowFunction(value)) {
+    return undefined;
+  }
+  if (
+    !ts.isPropertyAccessExpression(left) &&
+    !ts.isElementAccessExpression(left)
+  ) {
+    return undefined;
+  }
+  const owner = left.expression.getText(source);
+  if (/^(?:module|(?:module\.)?exports)$/u.test(owner)) return undefined;
+  if (!owner.endsWith('.prototype') && isLocal(left)) return undefined;
+  const name = ts.isPropertyAccessExpression(left)
+    ? left.name
+    : left.argumentExpression;
+  return nodeName(name, name.getText(source));
+}
+
+function isAssignment(node: ts.Node): node is ts.BinaryExpression {
+  return (
+    ts.isBinaryExpression(node) &&
+    node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+  );
+}
+
+/** Whether a function holds the node, other than one that a call runs. */
+function isLocal(node: ts.Node): boolean {
+  for (let current = node.parent; current; current = current.parent) {
+    if (!isFunctionLike(current)) continue;
+    let { parent } = current;
+    // `(function () { .. }).call(this)` runs the function too.
+    while (
+      ts.isParenthesizedExpression(parent) ||
+      ts.isPropertyAccessExpression(parent)
+    ) {
+      parent = parent.parent;
+    }
+    if (!ts.isCallExpression(parent)) return true;
+  }
+  return false;
 }
 
 function exportKind(value: ts.Expression | undefined): CodeKind {
