@@ -5,6 +5,8 @@ import {
   retrieveHits,
   type CortexMounted,
 } from '../cortex/retrieve.js';
+import type { KnowledgeImageV5 } from '../knowledge_image_v5.js';
+import { queryMountedKnowledgeImageV5 } from '../knowledge_query_v5.js';
 import { KiteError } from './errors.js';
 import type { KiteObligation, KiteRetrieval } from './types.js';
 
@@ -415,7 +417,16 @@ export async function discoverObligation(
       v5Mounted as unknown as CortexMounted,
       RETRIEVAL_POLICY,
       term,
-      undefined
+      // KITE mounts the image itself, so every obligation can search the same
+      // mount. The default V5 search mounts the image again for each query.
+      ({ query, limit }) => {
+        const search = query.replace(/["\\]/gu, '\\$&');
+        const { hits } = queryMountedKnowledgeImageV5(
+          v5 as unknown as KnowledgeImageV5,
+          `FROM chunk SEARCH "${search}" LIMIT ${limit}`
+        );
+        return { hits: hits.map((hit) => ({ id: hit.objectId })) };
+      }
     );
   } catch (error) {
     if (error instanceof KiteError) throw error;

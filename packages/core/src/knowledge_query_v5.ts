@@ -225,6 +225,19 @@ export function queryKnowledgeImageV5(
   const image = isKnowledgeImage(input)
     ? mountKnowledgeImageV5(input.bytes)
     : mountKnowledgeImageV5(input);
+  return queryMountedKnowledgeImageV5(image, expression, index);
+}
+
+/**
+ * Queries an image that was mounted before, without mounting it again. The
+ * objects are trusted as they are, so pass only a mount that no caller of the
+ * package can reach. Internal: the package entry points do not export it.
+ */
+export function queryMountedKnowledgeImageV5(
+  image: KnowledgeImageV5,
+  expression: string | KnowledgeQueryPlanV1,
+  index?: KnowledgeQueryIndexV1
+): KnowledgeQueryResultV1 {
   const plan =
     typeof expression === 'string'
       ? parseKnowledgeQueryV5(expression)
@@ -491,11 +504,24 @@ function matchesPlan(
   }
   if (plan.textQuery) return matchesTextQuery(object, plan.textQuery);
   if (plan.search !== null) {
-    const text = normalizeQueryText(getTextDecoder().decode(object.bytes));
+    const text = searchText(object);
     if (!plan.search.split(' ').every((term) => text.includes(term)))
       return false;
   }
   return true;
+}
+
+// Every object that reaches a search comes from a private mount, so its bytes
+// do not change. The text is freed together with the mount.
+const searchTexts = new WeakMap<KnowledgeObjectV1, string>();
+
+function searchText(object: KnowledgeObjectV1): string {
+  let text = searchTexts.get(object);
+  if (text === undefined) {
+    text = normalizeQueryText(getTextDecoder().decode(object.bytes));
+    searchTexts.set(object, text);
+  }
+  return text;
 }
 
 function matchesTextQuery(

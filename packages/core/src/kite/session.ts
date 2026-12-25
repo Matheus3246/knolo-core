@@ -3,6 +3,7 @@ import {
   parseKiteContract,
   resolveKiteBounds,
 } from './contract.js';
+import type { CortexMounted } from '../cortex/retrieve.js';
 import { certificateFromResult } from './certificate.js';
 import { dependenciesFromDerivation } from './dependencies.js';
 import { deriveKiteWorld } from './derivation.js';
@@ -37,6 +38,9 @@ export type KiteSession = {
   bounds: KiteBounds;
   semanticRoot: string | null;
 };
+
+/** The private mount of each session. It answers only for the same bytes. */
+const sessionMounts = new WeakMap<KiteSession, CortexMounted>();
 
 const HAS_OWN = Object.prototype.hasOwnProperty;
 const OBJ_GET_PROTOTYPE_OF = Object.getPrototypeOf;
@@ -367,8 +371,8 @@ export function createKiteSession(input: {
   const changes = parseKiteChanges(rawChanges, contract);
   const bounds = resolveKiteBounds(rawBounds);
   const image = copyImage(rawImage);
-  mountKiteImage(image);
-  return {
+  const mounted = mountKiteImage(image);
+  const session: KiteSession = {
     image,
     contract,
     rules,
@@ -377,6 +381,25 @@ export function createKiteSession(input: {
     bounds,
     semanticRoot: parseSemanticRoot(rawGraph),
   };
+  sessionMounts.set(session, mounted);
+  return session;
+}
+
+/** A session is a plain object that a caller can change, so compare the bytes. */
+function mountSession(session: KiteSession, image: Uint8Array): CortexMounted {
+  const known = sessionMounts.get(session);
+  if (known && sameBytes(known.bytes, image)) return known;
+  const mounted = mountKiteImage(image);
+  sessionMounts.set(session, mounted);
+  return mounted;
+}
+
+function sameBytes(left: Uint8Array, right: Uint8Array): boolean {
+  if (left.length !== right.length) return false;
+  for (let index = 0; index < left.length; index += 1) {
+    if (left[index] !== right[index]) return false;
+  }
+  return true;
 }
 
 export async function evaluateKiteSession(
@@ -408,7 +431,7 @@ export async function evaluateKiteSession(
     );
   }
   const asOf = parseAsOf(safeOwnField(options, 'asOf', 'options.asOf'));
-  const mounted = mountKiteImage(snapped.image);
+  const mounted = mountSession(session, snapped.image);
   const objectCount = mounted.v5?.objects.length ?? mounted.byId.size;
   if (objectCount > snapped.bounds.maxGraphNodes) {
     throw new KiteError(
